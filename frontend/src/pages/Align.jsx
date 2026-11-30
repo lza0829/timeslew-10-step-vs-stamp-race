@@ -172,6 +172,45 @@ export default function Align() {
         </div>
 
         <div className="card">
+          <h2>拨戳格 · 写戳口径对读</h2>
+          {(data.拨戳格 || []).length === 0 ? (
+            <div className="empty">暂无写戳</div>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>写戳</th>
+                  <th>捕获臂</th>
+                  <th>拨前 / 拨后</th>
+                  <th>stamp_ms</th>
+                  <th>结论</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(data.拨戳格 || []).slice(0, 10).map((c) => (
+                  <tr key={`c-${c.写戳}`}>
+                    <td className="mono">
+                      设备{c.设备} · #{c.写戳}
+                      {c.拨表 != null && <div className="muted">拨表#{c.拨表}</div>}
+                    </td>
+                    <td>{c.捕获臂 || "—"}</td>
+                    <td className="mono">
+                      {c.拨前before ?? "—"} / {c.拨后after ?? "—"}
+                    </td>
+                    <td className="mono">{c.stamp_ms}</td>
+                    <td>
+                      <span className={c.结论 === "一致" ? "badge ok" : c.结论 === "冲突" ? "badge warn" : "badge"}>
+                        {c.结论}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        <div className="card">
           <h2>写戳与漂移</h2>
           {stamps.length === 0 && drifts.length === 0 ? (
             <div className="empty">暂无写戳与漂移记录</div>

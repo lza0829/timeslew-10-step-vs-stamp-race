@@ -5,7 +5,7 @@ from app.config import DB_PATH
 
 
 def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode=WAL")
@@ -17,6 +17,8 @@ def connect() -> sqlite3.Connection:
 def db():
     conn = connect()
     try:
+        # isolation_level=None 下需显式开场，才能让 db() 内的多条写组成一个原子块。
+        conn.execute("BEGIN IMMEDIATE")
         yield conn
         conn.commit()
     except Exception:
@@ -24,6 +26,32 @@ def db():
         raise
     finally:
         conn.close()
+
+
+@contextmanager
+def write_txn(conn: sqlite3.Connection):
+    """写事务：BEGIN IMMEDIATE 立即拿写锁，把跨进程的拨表/写戳串起来。
+
+    sqlite3 默认的延迟事务会把第一条 SELECT 也当读事务开场；这里显式 IMMEDIATE，
+    让拨表与写戳在同一写锁上排队。
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _add_column(conn: sqlite3.Connection, table: str, ddl: str) -> None:
+    name = ddl.split()[0]
+    if name not in _columns(conn, table):
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
 
 
 def init_schema(conn: sqlite3.Connection) -> None:
@@ -52,6 +80,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
           status TEXT NOT NULL DEFAULT '在途',
           target_ms INTEGER NOT NULL,
           locked_offset_ms INTEGER,
+          pre_local_ms INTEGER,
           opened_at TEXT NOT NULL,
           closed_at TEXT,
           detail TEXT,
@@ -82,6 +111,11 @@ def init_schema(conn: sqlite3.Connection) -> None:
           ticket_id INTEGER,
           stamp_ms INTEGER NOT NULL,
           follow TEXT NOT NULL,
+          capture_arm TEXT,
+          capture_src TEXT,
+          step_run_id INTEGER,
+          before_ms INTEGER,
+          after_ms INTEGER,
           at TEXT NOT NULL,
           payload TEXT,
           FOREIGN KEY(device_id) REFERENCES devices(id),
@@ -111,5 +145,26 @@ def init_schema(conn: sqlite3.Connection) -> None:
           slew_rate_ppm INTEGER NOT NULL DEFAULT 200,
           stamp_follow TEXT NOT NULL DEFAULT '跟新钟'
         );
+        """
+    )
+    # 老库平滑加列
+    _add_column(conn, "sync_tickets", "pre_local_ms INTEGER")
+    _add_column(conn, "write_stamps", "capture_arm TEXT")
+    _add_column(conn, "write_stamps", "capture_src TEXT")
+    _add_column(conn, "write_stamps", "step_run_id INTEGER")
+    _add_column(conn, "write_stamps", "before_ms INTEGER")
+    _add_column(conn, "write_stamps", "after_ms INTEGER")
+
+    # 写戳审计行：捕获口径与 stamp_ms 落库后禁回写（拨前口径尤甚）。
+    conn.executescript(
+        """
+        CREATE TRIGGER IF NOT EXISTS write_stamps_no_rewrite
+        BEFORE UPDATE OF stamp_ms, capture_arm, capture_src, step_run_id, before_ms, after_ms
+        ON write_stamps
+        BEGIN
+          SELECT RAISE(ABORT, '写戳审计行禁回写');
+        END;
+        CREATE INDEX IF NOT EXISTS idx_write_stamps_device ON write_stamps(device_id, id);
+        CREATE INDEX IF NOT EXISTS idx_step_runs_ticket ON step_runs(ticket_id, id);
         """
     )
